@@ -111,6 +111,10 @@ including the G16 7630.
 (e.g. `2254`, `4411`). Do not reconstruct the value from two byte reads — `0x58`/`0x5A` read
 `0` on this firmware.
 
+`fanctl rpm`, `fanctl diag` and the app's `readFanRPM` read these registers first and fall
+back to AWCC `0x14`/`0x05` for that fan ID when the EC read fails or returns 0 — the fallback
+is what makes models with a different EC map work (§2.1).
+
 The app samples both registers every 2 seconds. The fans are reported to top out around
 5,200 RPM in the UI scale, but the actual maximum depends on the firmware and fan curve.
 

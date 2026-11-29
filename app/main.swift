@@ -23,10 +23,41 @@ func setDutyValue(fan: UInt32, duty: UInt32) {
 func saveFanState(_ state: String) {
     try? state.write(toFile: "/Users/Shared/fanctl.state", atomically: true, encoding: .utf8)
 }
+/// EC read through DSHF/RDEC. Returns 0 when the ACPI call itself failed, so a
+/// stale `lastval` from an earlier call is never mistaken for a reading.
 func readEC(_ reg: Int32) -> Int32 {
     var v = reg
     sysctlbyname("kern.fanprobe.ecread", nil, nil, &v, MemoryLayout<Int32>.size)
+    guard sysctlGet("kern.fanprobe.lastret") == 0 else { return 0 }
     return sysctlGet("kern.fanprobe.lastval")
+}
+
+/// Raw AWCC call (kext >= 0.2). Returns nil when the kext is older, the ACPI
+/// call failed, or the firmware rejected the command (0xFFFFFFFF / 0xFFFFFFFE,
+/// which read back as -1 / -2).
+func wmaxCall(_ cmd: Int32, _ b0: Int32, _ b1: Int32, _ b2: Int32) -> Int32? {
+    sysctlSet("kern.fanprobe.wmax", (cmd << 24) | (b0 << 16) | (b1 << 8) | b2)
+    let ret = sysctlGet("kern.fanprobe.lastret")
+    let val = sysctlGet("kern.fanprobe.lastval")
+    if ret != 0 || val == -1 || val == -2 { return nil }
+    return val
+}
+
+/// Fan RPM: the EC tachometer first (verified on the G15 5511), then AWCC
+/// `Thermal_Information` 0x14/0x05, which does not depend on the EC map.
+func readFanRPM(ec reg: Int32, fanID: Int32) -> Int32 {
+    let ecVal = readEC(reg)
+    if ecVal > 0 { return ecVal }
+    if let v = wmaxCall(0x14, 0x05, fanID, 0), v > 0 { return v }
+    return 0
+}
+
+/// Whether the last WMAX write was rejected. `lastret` is only the ACPI
+/// call; the firmware reports its own failures in `lastval`.
+func lastCallRejected() -> (rejected: Bool, ret: Int32, val: Int32) {
+    let ret = sysctlGet("kern.fanprobe.lastret")
+    let val = sysctlGet("kern.fanprobe.lastval")
+    return (ret != 0 || val == -1 || val == -2, ret, val)
 }
 func smcRead(_ key: String) -> Double {
     let path = Bundle.main.resourcePath ?? "/Applications/FanCtl.app/Contents/Resources"
@@ -159,7 +190,8 @@ final class FanModel: ObservableObject {
     func refresh() {
         let t = (smcRead("TC0P"), 0.0)
         let g = gpuTemperature()
-        let f1 = readEC(0x57), f2 = readEC(0x59)
+        let f1 = readFanRPM(ec: 0x57, fanID: 0x32)
+        let f2 = readFanRPM(ec: 0x59, fanID: 0x33)
         DispatchQueue.main.async {
             self.cpu = t.0; self.gpu = g
             self.fan1 = Int(f1); self.fan2 = Int(f2)
@@ -207,7 +239,13 @@ final class FanModel: ObservableObject {
         curveOn = false; manualMode = name
         fullSpeed = (v == 171)
         if fullSpeed { fan1Duty = 100; fan2Duty = 100; duty = 100 }
-        lastMsg = "已切换：\(name)（返回码 \(sysctlGet("kern.fanprobe.lastret"))）"
+        let r = lastCallRejected()
+        if r.rejected {
+            lastMsg = tr("切换失败：固件拒绝（ret \(r.ret) / val \(r.val)）",
+                         "Mode change failed: firmware rejected (ret \(r.ret) / val \(r.val))")
+        } else {
+            lastMsg = "已切换：\(name)（返回码 \(r.ret)）"
+        }
     }
 
     /// Leave G-Mode before a curve/manual action. G-Mode keeps the EC at
@@ -258,7 +296,13 @@ final class FanModel: ObservableObject {
         setDutyValue(fan: fan == 1 ? 0x32 : 0x33, duty: UInt32(v))
         saveFanState("duty1=\(fan1Duty);duty2=\(fan2Duty)")
         manualMode = "手动 \(fan1Duty)% / \(fan2Duty)%"
-        lastMsg = "手动：风扇1 \(fan1Duty)% · 风扇2 \(fan2Duty)%"
+        let r = lastCallRejected()
+        if r.rejected {
+            lastMsg = tr("风扇\(fan) \(v)% 被固件拒绝（ret \(r.ret) / val \(r.val)）",
+                         "Fan \(fan) \(v)% rejected by the firmware (ret \(r.ret) / val \(r.val))")
+        } else {
+            lastMsg = "手动：风扇1 \(fan1Duty)% · 风扇2 \(fan2Duty)%"
+        }
     }
 
     func saveCustomCurve() {
@@ -905,7 +949,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func updateTitle() {
         let temp = String(format: "%.0f°", model.cpu)
         if UserDefaults.standard.bool(forKey: "fanctl.menuRPM") {
-            let f1 = readEC(0x57), f2 = readEC(0x59)
+            let f1 = readFanRPM(ec: 0x57, fanID: 0x32)
+            let f2 = readFanRPM(ec: 0x59, fanID: 0x33)
             statusItem.button?.image = statusImage(temp: temp, rpm1: compactRPM(f1), rpm2: compactRPM(f2))
         } else {
             statusItem.button?.image = statusImage(temp: temp, rpm1: nil, rpm2: nil)

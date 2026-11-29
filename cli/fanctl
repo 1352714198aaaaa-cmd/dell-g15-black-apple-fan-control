@@ -15,16 +15,27 @@ log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG" 2>/dev/null; }
 
 save_state() { echo "$1" > "$STATE" 2>/dev/null; }
 
+# ---------------------------------------------------------------------------
+# 固件层的失败用"返回值"报：0xFFFFFFFF / 0xFFFFFFFE
+# （读出来是 signed int 的 -1 / -2）。lastret 只表示 ACPI 调用本身。
+# 注意：lastval 是全局邮箱，FanCtl.app 每 2 s 会覆写它，写入与读取之间有极小
+# 的竞态窗口；所以这只是"能报出失败"，不保证 100% 捕获。
+# ---------------------------------------------------------------------------
+fw_check() {  # 读回 lastret/lastval，设置 FW_RET/FW_VAL；被固件拒绝时返回 0
+    FW_RET=$(sysctl -n kern.fanprobe.lastret 2>/dev/null || echo -1)
+    FW_VAL=$(sysctl -n kern.fanprobe.lastval 2>/dev/null || echo -1)
+    [ "$FW_RET" != "0" ] || [ "$FW_VAL" = "-1" ] || [ "$FW_VAL" = "-2" ]
+}
+
 # 写 sysctl 并检查返回码；失败则回退到自动
 apply_mode() {
     local v=$1
-    local out ret
+    local out
     out=$(sysctl -w kern.fanprobe.mode=$v 2>&1)
-    ret=$(sysctl -n kern.fanprobe.lastret 2>/dev/null || echo -1)
-    if [ "$ret" != "0" ]; then
-        log "mode=$v FAILED ret=$ret, falling back to auto"
+    if fw_check; then
+        log "mode=$v FAILED ret=$FW_RET val=$FW_VAL, falling back to auto"
         sysctl -w kern.fanprobe.mode=160 >/dev/null 2>&1
-        echo "FAIL: mode=$v (ret=$ret), 已回退自动" >&2
+        echo "FAIL: mode=$v (ret=$FW_RET val=$FW_VAL), 已回退自动" >&2
         return 2
     fi
     echo "$out"
@@ -35,17 +46,21 @@ apply_mode() {
 apply_duty() {
     local fan=$1 val=$2 enc
     enc=$(( (fan << 8) | val ))
-    local out ret
+    local out
     out=$(sysctl -w kern.fanprobe.duty=$enc 2>&1)
-    ret=$(sysctl -n kern.fanprobe.lastret 2>/dev/null || echo -1)
-    if [ "$ret" != "0" ]; then
-        log "duty=$enc FAILED ret=$ret, falling back to auto"
+    if fw_check; then
+        log "duty=$enc FAILED ret=$FW_RET val=$FW_VAL, falling back to auto"
         sysctl -w kern.fanprobe.mode=160 >/dev/null 2>&1
-        echo "FAIL: duty=$enc (ret=$ret), 已回退自动" >&2
+        echo "FAIL: duty=$enc (ret=$FW_RET val=$FW_VAL), 已回退自动" >&2
         return 2
     fi
+    case "$fan" in
+        0x32|32) num=1 ;;
+        0x33|33) num=2 ;;
+        *) num=$fan ;;
+    esac
     echo "$out"
-    echo "OK: fan$fan duty=$val%"
+    echo "OK: fan$num duty=$val%"
     return 0
 }
 
@@ -80,6 +95,28 @@ wmax_status() {
 }
 
 hex8() { printf '0x%02x' "$1"; }
+
+# 读一个风扇的 RPM：先走 EC tach（5511 上已验证），读到 0 再退到 AWCC 的
+# Thermal_Information（0x14 / 0x05），后者不依赖 EC 映射，适合新机型。
+# 回显 "<rpm> <来源>"，因为函数在子 shell 里跑，不能用全局变量带回来源。
+read_fan_rpm() {  # ec_reg fan_id
+    local reg=$1 id=$2 ret val
+    sysctl -w kern.fanprobe.ecread="$reg" >/dev/null 2>&1
+    ret=$(sysctl -n kern.fanprobe.lastret 2>/dev/null || echo -1)
+    val=$(sysctl -n kern.fanprobe.lastval 2>/dev/null || echo 0)
+    if [ "$ret" = "0" ] && [ "$val" -gt 0 ] 2>/dev/null; then
+        echo "$val EC $reg"
+        return 0
+    fi
+    if wmax_available; then
+        wmax_call 0x14 0x05 "$id" 0
+        if [ "$W_FAIL" = 0 ] && [ "$W_VAL" -gt 0 ] 2>/dev/null; then
+            echo "$W_VAL WMAX 0x14/0x05 fan $id"
+            return 0
+        fi
+    fi
+    echo "0 unreadable"
+}
 
 probe() {
     echo "== FanProbe / AWCC probe"
@@ -202,10 +239,10 @@ case "${1:-}" in
     apply_duty "$id" "$val" && { save_state "duty=$id:$val"; log "duty=$id:$val"; }
     ;;
   rpm)
-    sysctl -w kern.fanprobe.ecread=0x57 >/dev/null 2>&1; f1=$(sysctl -n kern.fanprobe.lastval)
-    sysctl -w kern.fanprobe.ecread=0x59 >/dev/null 2>&1; f2=$(sysctl -n kern.fanprobe.lastval)
-    echo "fan1 = ${f1} RPM"
-    echo "fan2 = ${f2} RPM"
+    IFS=' ' read -r f1 s1 <<< "$(read_fan_rpm 0x57 0x32)"
+    IFS=' ' read -r f2 s2 <<< "$(read_fan_rpm 0x59 0x33)"
+    echo "fan1 = ${f1} RPM  (${s1})"
+    echo "fan2 = ${f2} RPM  (${s2})"
     ;;
   wmax)
     if ! wmax_available; then
@@ -241,11 +278,11 @@ case "${1:-}" in
         v=$(sysctl -n kern.fanprobe.$k 2>/dev/null)
         if [ -n "$v" ]; then echo "  kern.fanprobe.$k = $v"; else echo "  kern.fanprobe.$k missing"; fi
     done
-    echo "== EC"
-    sysctl -w kern.fanprobe.ecread=0x57 >/dev/null 2>&1
-    echo "  fan1 (0x57) = $(sysctl -n kern.fanprobe.lastval) rpm (ret=$(sysctl -n kern.fanprobe.lastret))"
-    sysctl -w kern.fanprobe.ecread=0x59 >/dev/null 2>&1
-    echo "  fan2 (0x59) = $(sysctl -n kern.fanprobe.lastval) rpm (ret=$(sysctl -n kern.fanprobe.lastret))"
+    echo "== EC / AWCC"
+    IFS=' ' read -r f1 s1 <<< "$(read_fan_rpm 0x57 0x32)"
+    echo "  fan1 = ${f1} rpm (${s1})"
+    IFS=' ' read -r f2 s2 <<< "$(read_fan_rpm 0x59 0x33)"
+    echo "  fan2 = ${f2} rpm (${s2})"
     echo "== state"
     echo "  $(cat "$STATE" 2>/dev/null || echo none)"
     ;;

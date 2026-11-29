@@ -14,10 +14,11 @@ Dell- or Apple-supported API.
   sysctls. Policy (curves, presets, UI) lives in user space.
 - Avoid private Apple frameworks. CPU temperature is read with an independent AppleSMC key
   reader; GPU temperature comes from the public `IOAccelerator` registry property.
-- Fail safe: every ACPI call result is exposed through `kern.fanprobe.lastret`. The CLI checks
-  it and falls back to the firmware's automatic/balanced mode (`0xA0`); the app records the
-  return code in `lastMsg` for mode changes but does not auto-recover, and its duty path does
-  not check `lastret`.
+- Fail safe: every ACPI call result is exposed through `kern.fanprobe.lastret`/`lastval`.
+  Both the CLI and the app check the ACPI return **and** the firmware's own failure codes
+  (`0xFFFFFFFF` / `0xFFFFFFFE`, read back as `-1` / `-2`). The CLI falls back to the
+  firmware's automatic/balanced mode (`0xA0`) and exits 2; the app reports the rejection in
+  `lastMsg` and does not auto-recover.
 - One control plane for the app and the CLI: both write the same `kern.fanprobe.*` sysctls,
   so they can be used interchangeably.
 
@@ -207,8 +208,8 @@ reports command-level failures as a return *value*: `0xFFFFFFFF` (`AWCC_FAILURE_
 `0xFFFFFFFE` (`AWCC_FAILURE_CODE_2`). Because `lastval` is a signed 32-bit `int`, those two
 values read back as `-1` and `-2`. A caller that needs to know whether the firmware accepted a
 command — for example a duty write for a fan ID the model does not have — must check `lastval`,
-not `lastret`. The CLI's `probe` does this; `apply_mode`/`apply_duty` currently only check
-`lastret`.
+not `lastret`. The CLI's `fw_check` (used by `mode`, `duty` and `restore`) and `probe` check both; the
+app's `lastCallRejected()` does the same for mode and duty changes.
 
 ### 5.3 Concurrency
 
@@ -226,13 +227,14 @@ revision could return the value directly from a read or use an ioctl.
 | --- | --- |
 | `mode` (balanced, perf, cool, quiet, g, auto) | Writes `mode`, checks `lastret`, saves state |
 | `duty <1 or 2> <0-100>` | Encodes `0x32`/`0x33` and duty, writes `duty`, saves state |
-| `rpm` | Reads EC `0x57` and `0x59`, prints both |
+| `rpm` | Reads EC `0x57`/`0x59`; if a value is 0 or the EC read fails, retries that fan through AWCC `0x14`/`0x05` and prints the source |
 | `status` | Prints `lastmode`, `lastret`, `lastval`, and the saved state |
 | `diag` | Checks kext load, sysctl presence, tach reads, and state |
 | `restore` | Re-applies the saved mode/duty (for a boot LaunchDaemon) |
 
-On a non-zero `lastret`, `apply_mode` and `apply_duty` log the failure, write mode `0xA0`
-(balanced/auto), and exit with status 2. State is written to `/Users/Shared/fanctl.state`;
+`fw_check` reads back `lastret`/`lastval`; on a non-zero `lastret` **or** a firmware failure
+code (`-1`/`-2`) in `lastval`, `apply_mode` and `apply_duty` log the failure, write mode
+`0xA0` (balanced/auto), and exit with status 2. State is written to `/Users/Shared/fanctl.state`;
 the log is `/Users/Shared/fanctl.log`.
 
 ### 6.2 App (`app/main.swift`)
@@ -245,7 +247,10 @@ window, but no Dock icon.
   `Contents/Resources/smcread`.
 - GPU temperature: first `IOAccelerator` service with a `PerformanceStatistics` dictionary,
   key `Temperature(C)`.
-- Fan RPM: EC `0x57`/`0x59` through `kern.fanprobe.ecread` + `lastval`.
+- Fan RPM: EC `0x57`/`0x59` through `kern.fanprobe.ecread` + `lastval`, falling back to
+  AWCC `0x14`/`0x05` for that fan ID when the EC read fails or returns 0 (`readFanRPM`).
+  `readEC` returns 0 when the ACPI call itself failed, so a stale `lastval` is never shown.
+- Mode and duty changes report firmware rejections (`-1`/`-2`) in `lastMsg`.
 - Curve engine: piecewise-linear interpolation over a temperature→duty table, per fan.
   Presets are `silent`, `balanced`, `performance`, plus a user-editable `custom` curve stored
   in `UserDefaults` (`fanctl.customCurve`).
@@ -339,7 +344,9 @@ Homebrew Cask layout on Intel Macs.
 | `FanProbe.kext` not loaded | `fanctl diag`, missing `kern.fanprobe.*` | Commands fail; app shows no RPM/control |
 | `AMWW` not found | `DevicePath = not-found`, `lastret = -1` | No fan control; reboot with the SSDT/kext checked |
 | `DSHF` not found | `EcDevice = not-found`, `lastret = -4` on EC reads | Tach/EC reads fail; mode/duty may still work |
-| WMAX returns an error | `lastret != 0` | CLI logs and writes `0xA0`; the app records the code in `lastMsg` (mode changes) and leaves the EC state unchanged |
+| WMAX returns an error | `lastret != 0` | CLI logs and writes `0xA0`; the app records the code in `lastMsg` and leaves the EC state unchanged |
+| Firmware rejects the command | `lastret == 0` but `lastval` is `-1`/`-2` | CLI logs both, writes `0xA0`, exits 2; the app shows the rejection in `lastMsg` |
+| EC tachometer unreadable | EC read fails or returns 0 | `fanctl rpm`/`diag` retry that fan through AWCC `0x14`/`0x05`; the app does the same |
 | Invalid user input | CLI argument checks | Usage message, exit 1; no sysctl write |
 | CPU sensor unavailable | `smcread` missing/fails | CPU reads `0`; curve falls to its lowest duty |
 | GPU sensor unavailable | No `IOAccelerator` temperature | GPU reads `0`; only CPU drives the curve |
