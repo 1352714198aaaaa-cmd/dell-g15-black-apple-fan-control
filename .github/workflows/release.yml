@@ -31,6 +31,9 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          # tags like v2.2.0-pre.3 are pre-releases; GitHub does not infer this
+          # from the tag name, and without it the pre-release takes "Latest"
+          prerelease: ${{ contains(github.ref_name, '-') }}
           body_path: docs/RELEASE-NOTES-${{ github.ref_name }}.md
           files: |
             dist/FanCtl-v*.zip
