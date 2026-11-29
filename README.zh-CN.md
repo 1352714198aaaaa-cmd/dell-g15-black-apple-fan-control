@@ -18,6 +18,7 @@
 - GPU 温度（`IOAccelerator` → `PerformanceStatistics`）
 - 风扇曲线预设（安静 / 平衡 / 性能）
 - `fanctl diag` 一键自检
+- `fanctl probe` 枚举 AWCC 风扇/温度 ID（用于适配新机型）
 - 开机恢复上次模式/占空比
 - 点击菜单栏图标弹出紧凑悬浮窗：CPU/GPU 温度、双风扇转速、全速模式开关
 - 菜单栏可选显示转速

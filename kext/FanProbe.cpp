@@ -80,6 +80,24 @@ static int fan_sysctl_ecread SYSCTL_HANDLER_ARGS
     return 0;
 }
 
+/*
+ * Raw WMAX call: write (cmd << 24) | (b0 << 16) | (b1 << 8) | b2.
+ * The result is left in lastret/lastval, like the other write-only sysctls.
+ * The firmware reports command-level failures as a *value* (0xFFFFFFFF or
+ * 0xFFFFFFFE), not as an IOReturn, so callers must inspect lastval as well.
+ */
+static int fan_sysctl_wmax SYSCTL_HANDLER_ARGS
+{
+    int v = 0;
+    int err = sysctl_handle_int(oidp, &v, 0, req);
+    if (err || req->newptr == 0) return err;
+    UInt32 out = 0;
+    gLastRet = wmax((UInt32)((v >> 24) & 0xFF), (UInt32)((v >> 16) & 0xFF),
+                    (UInt32)((v >> 8) & 0xFF), (UInt32)(v & 0xFF), &out);
+    gLastVal = (int)out;
+    return 0;
+}
+
 static int fan_sysctl_ec50 SYSCTL_HANDLER_ARGS
 {
     int v = 0;
@@ -95,6 +113,7 @@ SYSCTL_NODE(_kern, OID_AUTO, fanprobe, CTLFLAG_RW | CTLFLAG_KERN, 0, "FanProbe")
 SYSCTL_PROC(_kern_fanprobe, OID_AUTO, mode, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY, 0, 0, fan_sysctl_mode, "I", "thermal mode (0xA0..0xAB)");
 SYSCTL_PROC(_kern_fanprobe, OID_AUTO, duty, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY, 0, 0, fan_sysctl_duty, "I", "fan duty: fanId<<8|duty");
 SYSCTL_PROC(_kern_fanprobe, OID_AUTO, ecread, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY, 0, 0, fan_sysctl_ecread, "I", "read EC register (write reg, read lastval)");
+SYSCTL_PROC(_kern_fanprobe, OID_AUTO, wmax, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY, 0, 0, fan_sysctl_wmax, "I", "raw WMAX call: cmd<<24|b0<<16|b1<<8|b2");
 SYSCTL_PROC(_kern_fanprobe, OID_AUTO, ec50, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY, 0, 0, fan_sysctl_ec50, "I", "read EC 0x50");
 SYSCTL_INT(_kern_fanprobe, OID_AUTO, lastret, CTLFLAG_RD, &gLastRet, 0, "last WMAX return");
 SYSCTL_INT(_kern_fanprobe, OID_AUTO, lastval, CTLFLAG_RD, &gLastVal, 0, "last WMAX value");
@@ -139,6 +158,7 @@ bool FanProbe::start(IOService *provider) {
     sysctl_register_oid(&sysctl__kern_fanprobe_mode);
     sysctl_register_oid(&sysctl__kern_fanprobe_duty);
     sysctl_register_oid(&sysctl__kern_fanprobe_ecread);
+    sysctl_register_oid(&sysctl__kern_fanprobe_wmax);
     sysctl_register_oid(&sysctl__kern_fanprobe_ec50);
     sysctl_register_oid(&sysctl__kern_fanprobe_lastret);
     sysctl_register_oid(&sysctl__kern_fanprobe_lastval);
@@ -152,6 +172,7 @@ void FanProbe::stop(IOService *provider) {
     sysctl_unregister_oid(&sysctl__kern_fanprobe_lastmode);
     sysctl_unregister_oid(&sysctl__kern_fanprobe_lastval);
     sysctl_unregister_oid(&sysctl__kern_fanprobe_lastret);
+    sysctl_unregister_oid(&sysctl__kern_fanprobe_wmax);
     sysctl_unregister_oid(&sysctl__kern_fanprobe_ec50);
     sysctl_unregister_oid(&sysctl__kern_fanprobe_ecread);
     sysctl_unregister_oid(&sysctl__kern_fanprobe_duty);

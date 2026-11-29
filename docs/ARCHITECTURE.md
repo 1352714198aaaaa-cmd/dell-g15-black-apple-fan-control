@@ -131,6 +131,25 @@ The CLI's `auto`/`custom` aliases write `0`; the app's "Auto" button writes `0xA
 The BIOS maps these commands onto EC registers. The register-level details, including which
 values are readable back through `RDEC`, are in [EC-REGISTERS.md](EC-REGISTERS.md).
 
+The same AWCC dispatcher also has a read-only side, method `0x14` (`Thermal_Information`). Its
+payload is `{operation, arg1, arg2, 0}`:
+
+| Operation | Argument | Returns |
+| --- | --- | --- |
+| `0x02` | — | Packed system description: byte 0 fans, 1 temperature sensors, 2 unknown, 3 thermal profiles |
+| `0x03` | index | Resource ID at that index; fans are listed first, then sensors, unknown IDs, thermal profiles |
+| `0x04` | sensor ID | Temperature in °C |
+| `0x05` | fan ID | Current RPM |
+| `0x06` | fan ID | Speed percentage (not implemented on every model) |
+| `0x08` / `0x09` | fan ID | Minimum / maximum RPM |
+| `0x0B` | — | Current thermal profile ID |
+
+Fan IDs are standardised across AWCC models: `0x32` CPU fan 1, `0x33` GPU fan 1, `0x34` PCI,
+`0x35` mid, `0x36` top 1, `0x37` side, `0x38`/`0x39` U.2, `0x3A` front 1, `0x3B` CPU fan 2,
+`0x3C` GPU fan 2, and so on. Enumerating with `0x02`/`0x03` is still preferable to hard-coding
+an ID. `fanctl probe` walks this interface; it is the portable way to find fans and RPM on a
+model whose EC map is unknown.
+
 ### 4.2 `DSHF.RDEC`
 
 `RDEC(reg)` returns the EC value read through `ECR1(reg)`. On the tested firmware `ECR1`
@@ -159,6 +178,7 @@ Namespace: `kern.fanprobe`.
 | `duty` | int | write | `fanId` in the high byte, duty in the low byte (`0x32xx` fan 1, `0x33xx` fan 2); duty 0–100 |
 | `ecread` | int | write | EC address to read; result appears in `lastval` |
 | `ec50` | int | write | Triggers `WMAX(0x25, {2,0,0})`; result appears in `lastval` |
+| `wmax` | int | write | Raw AWCC call: `cmd<<24 \| op<<16 \| arg1<<8 \| arg2`; result appears in `lastval` |
 | `lastret` | int | read | Last `IOReturn`/internal error code (`0` = success) |
 | `lastval` | int | read | Last returned value (WMAX value or EC byte/word) |
 | `lastmode` | int | read | Last mode written to `mode`, or `-1` if none |
@@ -181,6 +201,14 @@ them. The design assumes a single-user workstation; it is not a privilege bounda
 
 `RDEC` additionally returns `-4` when `DSHF` is missing; the sysctl handler then returns
 `EIO`.
+
+`lastret == 0` only means the ACPI call itself succeeded and returned a number. The firmware
+reports command-level failures as a return *value*: `0xFFFFFFFF` (`AWCC_FAILURE_CODE`) or
+`0xFFFFFFFE` (`AWCC_FAILURE_CODE_2`). Because `lastval` is a signed 32-bit `int`, those two
+values read back as `-1` and `-2`. A caller that needs to know whether the firmware accepted a
+command — for example a duty write for a fan ID the model does not have — must check `lastval`,
+not `lastret`. The CLI's `probe` does this; `apply_mode`/`apply_duty` currently only check
+`lastret`.
 
 ### 5.3 Concurrency
 

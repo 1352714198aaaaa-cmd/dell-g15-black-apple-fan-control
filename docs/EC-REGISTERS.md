@@ -32,6 +32,8 @@ sysctl mode/duty ---->  FanProbe  ---->  AMWW.WMAX(...) ---->  AWCC mailbox  ---
 - `kern.fanprobe.ecread` → `DSHF.RDEC` → `\_SB.PC00.LPCB.ECDV.ECR1` is the **read path**.
 - `kern.fanprobe.mode` / `duty` → `\_SB.AMWW.WMAX` is the **write path**.
 - `kern.fanprobe.ec50` uses `WMAX(0x25, {2,0,0})`, a third, command-specific read path.
+- `kern.fanprobe.wmax` sends an arbitrary AWCC command (`cmd` and three payload bytes), which is
+  how `fanctl probe` walks the firmware's own fan/temperature enumeration described in §2.1.
 
 The read path returns a 16-bit value for the tachometer addresses (`0x57`, `0x59`) and an
 8-bit value elsewhere. The write path is documented by the BIOS/firmware notes as touching
@@ -56,8 +58,45 @@ WMAX(0, 0x25, {2, 0, 0})          -> read EC 0x50
 ```
 
 Because the control registers are not readable through `RDEC`, the reliable way to confirm a
-write is to watch the tachometers (`0x57`/`0x59`) respond, or to read `kern.fanprobe.lastret`
-(`0` = the ACPI call succeeded).
+write is to watch the tachometers (`0x57`/`0x59`) respond. `lastret` only says the ACPI call
+went through; whether the firmware accepted the command is reported in `lastval` (§2.1).
+
+### 2.1 AWCC thermal information (per-fan RPM)
+
+The AWCC dispatcher exposes a read-only side that does not go through `RDEC` and therefore does
+not depend on the EC map. It uses method `0x14` (`Thermal_Information`) with payload
+`{operation, arg1, arg2, 0}`:
+
+```text
+WMAX(0, 0x14, {0x02, 0,    0, 0})   -> packed system description
+WMAX(0, 0x14, {0x03, index, 0, 0})  -> resource ID at index (fans first)
+WMAX(0, 0x14, {0x04, id,   0, 0})   -> temperature (sensor ID)
+WMAX(0, 0x14, {0x05, id,   0, 0})   -> current RPM (fan ID)
+WMAX(0, 0x14, {0x08, id,   0, 0})   -> minimum RPM (fan ID)
+WMAX(0, 0x14, {0x09, id,   0, 0})   -> maximum RPM (fan ID)
+WMAX(0, 0x14, {0x06, id,   0, 0})   -> speed percentage (fan ID, not on every model)
+WMAX(0, 0x14, {0x0B, 0,    0, 0})   -> current thermal profile ID
+```
+
+The system description returned by `0x02` packs four counts into one word: byte 0 = fans,
+byte 1 = temperature sensors, byte 2 = unknown resources, byte 3 = thermal profiles.
+`0x03` enumerates them in that order (index 0..fan_count-1 are fan IDs, then sensors, and so
+on), so neither the fan count nor the fan IDs have to be assumed.
+
+Fan IDs are standardised across AWCC models: `0x32` = CPU fan 1, `0x33` = GPU fan 1,
+`0x34` = PCI, `0x35` = mid, `0x36` = top 1, `0x37` = side, `0x3B` = CPU fan 2,
+`0x3C` = GPU fan 2. `0x33` is the GPU fan on a G15 5511, so on a two-fan model the second fan
+is not necessarily `0x34`.
+
+Failure codes are returned as *values*: `0xFFFFFFFF` and `0xFFFFFFFE` (read back through the
+signed `lastval` as `-1` / `-2`). They are not `IOReturn` values, so `lastret == 0` does not
+mean the firmware accepted the command.
+
+`fanctl probe` prints the description, the enumerated IDs, and RPM/min/max/percentage for each
+fan ID, plus the EC tach readings for comparison. **This interface is not yet confirmed on the
+G15 5511**; the probe reports it as unsupported when `0x02` returns a failure code. It is
+documented upstream by the Linux `alienware-wmi` driver, which supports Dell G-Series models
+including the G16 7630.
 
 ## 3. Fan tachometers (read path)
 

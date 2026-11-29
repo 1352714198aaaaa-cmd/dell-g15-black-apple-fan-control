@@ -9,7 +9,7 @@ body:
     validations: {required: true}
   - type: textarea
     id: diag
-    attributes: {label: fanctl diag output, render: shell}
+    attributes: {label: fanctl diag + fanctl probe output, render: shell}
   - type: input
     id: macos
     attributes: {label: macOS version}

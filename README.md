@@ -18,6 +18,7 @@ via the AWCC ACPI WMI interface exposed by the BIOS.
 - GPU temperature (`IOAccelerator` → `PerformanceStatistics`)
 - Fan curve presets (silent / balanced / performance)
 - `fanctl diag` diagnostics
+- `fanctl probe` AWCC fan/temperature enumeration (for unsupported models)
 - Restores the last mode/duty at boot
 - Menu bar click opens a compact popover: CPU/GPU temperature, both fan RPMs, full-speed switch
 - Menu bar option to show fan RPM
