@@ -975,6 +975,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 740),
                              styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                              backing: .buffered, defer: false)
+            // The default (true) makes AppKit release the window when it is
+            // closed, while `window` still holds the pointer: the next
+            // "Open Control Panel" from the status menu then messages freed
+            // memory and crashes in showWindow(). We own the reference.
+            w.isReleasedWhenClosed = false
             w.title = "FanCtl 风扇控制"
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
@@ -1009,8 +1014,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window = w
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
+        // macOS 14+ will not activate an accessory (LSUIElement) app off the
+        // back of a popover click: NSApp.activate() is cooperative and the
+        // window ends up behind the previously active app, which reads as
+        // "the button does nothing". Briefly taking the .regular policy is
+        // the reliable way to raise such an app; it is restored on the next
+        // runloop so no Dock icon is left behind.
+        if NSApp.activationPolicy() == .accessory {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 }
 
