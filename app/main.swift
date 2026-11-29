@@ -574,9 +574,17 @@ struct MenuBarPanel: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button(action: openPanel) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10.5))
+                        Text(model.tr("控制面板", "Panel"))
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
                 }
                 .buttonStyle(.plain)
                 .help(model.tr("打开控制面板", "Open control panel"))
@@ -887,8 +895,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         let panel = MenuBarPanel(model: model) { [weak self] in
-            self?.popover.performClose(nil)
-            self?.showWindow()
+            guard let self = self else { return }
+            self.popover.performClose(nil)
+            // let the popover finish closing (and the app settle) before
+            // ordering the window front, otherwise the activation can be
+            // lost and the click looks like it did nothing
+            DispatchQueue.main.async { self.showWindow() }
         }
         popover.contentViewController = NSHostingController(rootView: panel)
         popover.contentSize = NSSize(width: 280, height: 250)
@@ -996,8 +1008,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.contentView = effect
             window = w
         }
-        window.makeKeyAndOrderFront(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
     }
 }
 
